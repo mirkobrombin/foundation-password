@@ -1,0 +1,12 @@
+format foundation.lock/v1
+root password 0.1.0
+target linux
+package basex 0.1.0 sha256:8b1516374061124f572073e06c4c8ad98e9fc65a2438016126adf5d7b785d3df registry foundation
+package crypto 0.1.6 sha256:af394b949e7ef9a2b733c315a0b6885c4975d648450dcf87ee28ace3735d3842 registry foundation
+package octets 0.1.2 sha256:6fbd7d2185dda3d364a6ca64c6ab3f44ce1077075bf66ac3a1ce788deb78768f registry foundation
+package texts 0.1.15 sha256:961d67d441c18041d282dbe616d643eba360eaa2ec1671c8c41671858d9e9abe registry foundation
+edge basex octets
+edge crypto texts
+edge password basex
+edge password crypto
+edge password octets

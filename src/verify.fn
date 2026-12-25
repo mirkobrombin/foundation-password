@@ -1,0 +1,167 @@
+package password
+
+import basex
+import octets
+import std.bytes
+import std.parse
+import std.text
+
+// Tells how checking a password went.
+enum Outcome {
+    // The password is right.
+    Right
+    // The password is right, but its hash takes less work than `Hash` asks for
+    // now. Hash the password again and keep the new text.
+    Weak
+    // The password is wrong.
+    Wrong
+    // The hash cannot be read, or asks for too much work.
+    Unreadable
+}
+
+// The parts of a hash as a text.
+struct parts {
+    kind String
+    cost Cost
+    salt octets.Octets
+    tag octets.Octets
+}
+
+// Checks a password with a hash. It reads what `Hash` makes, what other
+// programs make with Argon2id, and `$pbkdf2-sha256$i=...$salt$hash`.
+fn Verify(password String, hash String) Outcome {
+    VerifyWith(password, hash, Usual())
+}
+
+// Checks a password, and calls a hash weak that took less work than some cost.
+fn VerifyWith(password String, hash String, cost Cost) Outcome {
+    const parts = read(hash) else {
+        return .Unreadable
+    }
+    const size = u64.From(parts.tag.Len())
+    if parts.kind == "pbkdf2-sha256" {
+        return stretched(password, parts)
+    }
+    const tag = argon(password, parts.salt, parts.cost, size) else {
+        return .Unreadable
+    }
+    if !isSame(tag, parts.tag) return .Wrong
+    const isWeak = parts.cost.Memory < cost.Memory ||
+        parts.cost.Passes < cost.Passes || size < 32
+    if isWeak return .Weak
+    .Right
+}
+
+fn isSame(left octets.Octets, right octets.Octets) bool {
+    bytes.ConstantTimeEqual(left.Bytes(), right.Bytes())
+}
+
+// Works on a password as `Verify` would, and forgets it. Call it when nobody
+// has the name that was given, so that the time does not tell.
+fn Pretend(password String) void {
+    var salt = octets.New()
+    salt.Resize(16, 1)
+    discard argon(password, salt, Usual(), 32)
+}
+
+fn stretched(password String, parts parts) Outcome {
+    if parts.tag.Len() != 32 return .Unreadable
+    const out = bytes.Pbkdf2Sha256(
+        bytes.FromText(password),
+        parts.salt.Bytes(),
+        u64.From(parts.cost.Passes)
+    ) else {
+        return .Unreadable
+    }
+    if !bytes.ConstantTimeEqual(out, parts.tag.Bytes()) return .Wrong
+    .Weak
+}
+
+fn read(hash String) Option<parts> {
+    var left = text.Copy(hash)
+    if cut(&left) != "" return .None
+    const kind = cut(&left)
+    const cost = costOf(kind, &left) else {
+        return .None
+    }
+    const salt = basex.Decode(filled(cut(&left)), .Base64) else {
+        return .None
+    }
+    const tag = basex.Decode(filled(left), .Base64) else {
+        return .None
+    }
+    if salt.Len() < 8 || salt.Len() > 64 return .None
+    if tag.Len() < 16 || tag.Len() > 128 return .None
+    .Some(parts { kind = kind cost = cost salt = salt tag = tag })
+}
+
+// Reads the settings of a kind of hash, or nothing when they are not right.
+fn costOf(kind String, &left String) Option<Cost> {
+    var cost = Cost { Memory = 0 Passes = 0 Lanes = 1 }
+    if kind == "argon2id" {
+        if cut(&left) != "v=19" return .None
+        const settings = cut(&left)
+        if !readCost(settings, &cost) || faultOf(cost) != "" return .None
+        return .Some(cost)
+    }
+    if kind != "pbkdf2-sha256" return .None
+    cost.Passes = named(cut(&left), "i")
+    if cost.Passes < 1 || cost.Passes > 10000000 return .None
+    .Some(cost)
+}
+
+// Takes what is before the next dollar sign.
+fn cut(&left String) String {
+    const at = text.Find(left, "$") else {
+        const last = text.Copy(left)
+        left = ""
+        return last
+    }
+    const part = slice(left, 0, at)
+    left = slice(left, at + 1, text.ByteLen(left))
+    part
+}
+
+fn slice(value String, start u64, end u64) String {
+    const part = text.Slice(value, start, end) else {
+        return ""
+    }
+    part
+}
+
+// Adds the padding that hashes leave out.
+fn filled(value String) String {
+    const rest = text.ByteLen(value) % 4
+    if rest == 2 return text.Copy(value) + "=="
+    if rest == 3 return text.Copy(value) + "="
+    text.Copy(value)
+}
+
+// Reads `m=19456,t=2,p=1`.
+fn readCost(settings String, &cost Cost) bool {
+    const first = text.Find(settings, ",") else {
+        return false
+    }
+    const rest = slice(settings, first + 1, text.ByteLen(settings))
+    const second = text.Find(rest, ",") else {
+        return false
+    }
+    cost.Memory = named(slice(settings, 0, first), "m")
+    cost.Passes = named(slice(rest, 0, second), "t")
+    cost.Lanes = named(slice(rest, second + 1, text.ByteLen(rest)), "p")
+    true
+}
+
+// Reads a number after a name and an equal sign, or returns zero.
+fn named(value String, name String) u32 {
+    if !text.StartsWith(value, name + "=") return 0
+    const digits = slice(
+        value,
+        text.ByteLen(name) + 1,
+        text.ByteLen(value)
+    )
+    const number = parse.U32(digits) else {
+        return 0
+    }
+    number
+}
